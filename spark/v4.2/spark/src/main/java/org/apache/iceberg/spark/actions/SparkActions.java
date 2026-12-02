@@ -125,4 +125,9 @@ public class SparkActions implements ActionsProvider {
   public RewriteTablePathSparkAction rewriteTablePath(Table table) {
     return new RewriteTablePathSparkAction(spark, table);
   }
+
+  @Override
+  public RotateEncryptionKeysSparkAction rotateEncryptionKeys(Table table) {
+    return new RotateEncryptionKeysSparkAction(spark, table);
+  }
 }
