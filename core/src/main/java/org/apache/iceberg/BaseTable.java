@@ -266,6 +266,11 @@ public class BaseTable
   }
 
   @Override
+  public RotateEncryptionKeys rotateEncryptionKeys() {
+    return new BaseRotateEncryptionKeys(name, ops, reporter);
+  }
+
+  @Override
   public ManageSnapshots manageSnapshots() {
     return new SnapshotManager(name, ops, reporter);
   }

@@ -69,6 +69,23 @@ public class TestEncryptionUtil {
             "Cannot set both KMS type (aws) and KMS impl (org.apache.iceberg.aws.AwsKeyManagementClient)");
   }
 
+  @Test
+  void rotateKeyEncryptionKeyRejectsUnencryptedTable() {
+    assertThatThrownBy(
+            () ->
+                EncryptionUtil.rotateKeyEncryptionKey(null, PlaintextEncryptionManager.instance()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Cannot rotate the key encryption key of an unencrypted table");
+  }
+
+  @Test
+  void withNewKeyEncryptionKeyRejectsUnencryptedTable() {
+    assertThatThrownBy(
+            () -> EncryptionUtil.withNewKeyEncryptionKey(PlaintextEncryptionManager.instance()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Cannot create a key encryption key for an unencrypted table");
+  }
+
   static class UnitTestCustomClassLoader extends ClassLoader {
 
     @Override

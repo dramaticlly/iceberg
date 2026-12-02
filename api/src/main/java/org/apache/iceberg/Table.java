@@ -318,6 +318,17 @@ public interface Table {
   ExpireSnapshots expireSnapshots();
 
   /**
+   * Create a new {@link RotateEncryptionKeys rotate encryption keys API} to rotate the encryption
+   * keys of this table and commit.
+   *
+   * @return a new {@link RotateEncryptionKeys}
+   */
+  default RotateEncryptionKeys rotateEncryptionKeys() {
+    throw new UnsupportedOperationException(
+        "Rotating encryption keys is not supported by " + getClass().getName());
+  }
+
+  /**
    * Create a new {@link ManageSnapshots manage snapshots API} to manage snapshots in this table and
    * commit.
    *

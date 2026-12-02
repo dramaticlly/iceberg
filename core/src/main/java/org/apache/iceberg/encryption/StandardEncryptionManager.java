@@ -133,19 +133,29 @@ public class StandardEncryptionManager implements EncryptionManager {
   }
 
   String keyEncryptionKeyID() {
-    // Find unexpired key encryption key
+    // Find the unexpired key encryption key that was added last. Keys are kept in the order of the
+    // table metadata encryption-keys list, so that every writer selects the same one.
+    String lastKeyID = null;
     for (String keyID : encryptionKeys.keySet()) {
       EncryptedKey key = encryptionKeys.get(keyID);
       if (key.encryptedById().equals(tableKeyId)) { // this is a key encryption key
         String timestampProperty = key.properties().get(KEY_TIMESTAMP);
         long keyTimestamp = Long.parseLong(timestampProperty);
         if (currentTimeMillis() - keyTimestamp < KEY_ENCRYPTION_KEY_LIFESPAN_MS) {
-          return keyID;
+          lastKeyID = keyID;
         }
       }
     }
 
+    if (lastKeyID != null) {
+      return lastKeyID;
+    }
+
     // No unexpired key encryption keys; create one
+    return newKeyEncryptionKey().keyId();
+  }
+
+  EncryptedKey newKeyEncryptionKey() {
     ByteBuffer unwrapped = newKey();
     ByteBuffer wrapped = kmsClient.wrapKey(unwrapped, tableKeyId);
     Map<String, String> properties = Maps.newHashMap();
@@ -156,7 +166,19 @@ public class StandardEncryptionManager implements EncryptionManager {
     unwrappedKeyCache().put(key.keyId(), unwrapped);
     encryptionKeys.put(key.keyId(), key);
 
-    return key.keyId();
+    return key;
+  }
+
+  StandardEncryptionManager withNewKeyEncryptionKey() {
+    StandardEncryptionManager rotated =
+        new StandardEncryptionManager(
+            List.copyOf(encryptionKeys.values()), tableKeyId, dataKeyLength, kmsClient);
+    rotated.newKeyEncryptionKey();
+    return rotated;
+  }
+
+  ByteBuffer unwrapKeyEncryptionKey(String keyEncryptionKeyID) {
+    return unwrappedKeyCache().get(keyEncryptionKeyID);
   }
 
   // For key rotation tests
@@ -181,7 +203,14 @@ public class StandardEncryptionManager implements EncryptionManager {
         "%s is a key encryption key, not manifest list key metadata",
         manifestListKeyID);
 
-    return unwrappedKeyCache().get(encryptedKeyMetadata.encryptedById());
+    String keyEncryptionKeyID = encryptedKeyMetadata.encryptedById();
+    Preconditions.checkState(
+        encryptionKeys.containsKey(keyEncryptionKeyID),
+        "Cannot find key encryption key %s of manifest list key metadata %s",
+        keyEncryptionKeyID,
+        manifestListKeyID);
+
+    return unwrappedKeyCache().get(keyEncryptionKeyID);
   }
 
   /**

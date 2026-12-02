@@ -26,6 +26,8 @@ import java.util.Map;
 import java.util.Set;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.ManifestListFile;
+import org.apache.iceberg.Snapshot;
+import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.common.DynConstructors;
 import org.apache.iceberg.io.OutputFile;
@@ -148,8 +150,12 @@ public class EncryptionUtil {
     Preconditions.checkState(
         em instanceof StandardEncryptionManager,
         "Snapshot key metadata encryption requires a StandardEncryptionManager");
-    StandardEncryptionManager sem = (StandardEncryptionManager) em;
-    String manifestListKeyId = manifestList.encryptionKeyID();
+    return decryptManifestListKeyMetadata(
+        manifestList.encryptionKeyID(), (StandardEncryptionManager) em);
+  }
+
+  private static ByteBuffer decryptManifestListKeyMetadata(
+      String manifestListKeyId, StandardEncryptionManager sem) {
     Map<String, EncryptedKey> encryptionKeys = sem.encryptionKeys();
     EncryptedKey manifestListKey = encryptionKeys.get(manifestListKeyId);
     ByteBuffer encryptedKeyMetadata = manifestListKey.encryptedKeyMetadata();
@@ -184,6 +190,62 @@ public class EncryptionUtil {
   }
 
   /**
+   * Adds a new key encryption key to table metadata and re-wraps the current snapshot's manifest
+   * list key under it, so that the current snapshot no longer depends on the previous key
+   * encryption key.
+   *
+   * @param metadata table metadata to update
+   * @param em the table's EncryptionManager, created from the same metadata
+   * @return updated table metadata
+   */
+  public static TableMetadata rotateKeyEncryptionKey(TableMetadata metadata, EncryptionManager em) {
+    Preconditions.checkArgument(
+        em instanceof StandardEncryptionManager,
+        "Cannot rotate the key encryption key of an unencrypted table");
+    StandardEncryptionManager rotated = ((StandardEncryptionManager) em).withNewKeyEncryptionKey();
+    EncryptedKey keyEncryptionKey = rotated.encryptionKeys().get(rotated.keyEncryptionKeyID());
+    TableMetadata.Builder builder =
+        TableMetadata.buildFrom(metadata).addEncryptionKey(keyEncryptionKey);
+
+    Snapshot current = metadata.currentSnapshot();
+    if (current != null && current.keyId() != null) {
+      String manifestListKeyId = current.keyId();
+      ByteBuffer keyMetadata = decryptManifestListKeyMetadata(manifestListKeyId, rotated);
+      ByteBuffer rewrapped =
+          encryptManifestListKeyMetadata(
+              rotated.unwrapKeyEncryptionKey(keyEncryptionKey.keyId()),
+              keyEncryptionKey.properties().get(StandardEncryptionManager.KEY_TIMESTAMP),
+              keyMetadata);
+      EncryptedKey manifestListKey = rotated.encryptionKeys().get(manifestListKeyId);
+      // the snapshot refers to its manifest list key by ID, so the key is replaced under the same
+      // ID
+      builder
+          .removeEncryptionKey(manifestListKeyId)
+          .addEncryptionKey(
+              new BaseEncryptedKey(
+                  manifestListKeyId,
+                  rewrapped,
+                  keyEncryptionKey.keyId(),
+                  manifestListKey.properties()));
+    }
+
+    return builder.build();
+  }
+
+  /**
+   * Returns a copy of the encryption manager that uses a newly created key encryption key.
+   *
+   * @param em the table's EncryptionManager
+   * @return an EncryptionManager that uses a new key encryption key
+   */
+  public static EncryptionManager withNewKeyEncryptionKey(EncryptionManager em) {
+    Preconditions.checkArgument(
+        em instanceof StandardEncryptionManager,
+        "Cannot create a key encryption key for an unencrypted table");
+    return ((StandardEncryptionManager) em).withNewKeyEncryptionKey();
+  }
+
+  /**
    * Encrypts the key metadata for a manifest list.
    *
    * @param key key encryption key bytes
@@ -193,8 +255,13 @@ public class EncryptionUtil {
    */
   static ByteBuffer encryptManifestListKeyMetadata(
       ByteBuffer key, String keyTimestamp, EncryptionKeyMetadata mlkMetadata) {
+    return encryptManifestListKeyMetadata(key, keyTimestamp, mlkMetadata.buffer());
+  }
+
+  private static ByteBuffer encryptManifestListKeyMetadata(
+      ByteBuffer key, String keyTimestamp, ByteBuffer mlkMetadata) {
     Ciphers.AesGcmEncryptor encryptor = new Ciphers.AesGcmEncryptor(ByteBuffers.toByteArray(key));
-    byte[] mlkMetadataBytes = ByteBuffers.toByteArray(mlkMetadata.buffer());
+    byte[] mlkMetadataBytes = ByteBuffers.toByteArray(mlkMetadata);
 
     // Use key encryption key timestamp as AES GCM signature (AAD) of encryption - in order to
     // prevent timestamp tampering attacks
